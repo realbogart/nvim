@@ -12,6 +12,7 @@
 --   <leader>lD      go to declaration (signature, .mli)
 --   diagnostics     type errors and warnings, refreshed as you edit
 --   completion      nvim-cmp source "merlin" (triggers after `.`)
+--   :MerlinSearch   find functions by type, e.g. `:MerlinSearch string list -> _`
 
 local M = {}
 
@@ -135,6 +136,43 @@ function M.locate(look_for)
 			vim.cmd.edit(vim.fn.fnameescape(loc.file))
 		end
 		vim.api.nvim_win_set_cursor(0, { loc.pos.line, loc.pos.col })
+	end)
+end
+
+-- Search by type -----------------------------------------------------------
+
+-- Finds functions by type, e.g. `string list -> _` or `'a list -> int`.
+-- `_` matches anything. Results are fuzzy, best matches first, and go into
+-- the quickfix list; standard library entries jump to their .mli signature.
+function M.search(query)
+	local bufnr = vim.api.nvim_get_current_buf()
+	if not available(bufnr) then
+		return vim.notify("merlin: run :MerlinSearch from an OCaml file in the project", vim.log.levels.WARN)
+	end
+
+	local args = { "-position", cursor_position(), "-query", query, "-limit", "100" }
+	run(bufnr, "search-by-type", args, function(results)
+		-- Merlin gives library files by base name only (e.g. "list.mli"); the
+		-- standard library's ones live in `ocamlc -where`.
+		local stdlib = vim.trim(vim.fn.system({ "ocamlc", "-where" }))
+
+		local items = {}
+		for _, r in ipairs(results) do
+			local item = { text = r.name .. " : " .. (r.type:gsub("\n%s*", " ")) }
+			local path = type(r.file) == "string" and vim.fs.joinpath(stdlib, r.file)
+			if path and vim.uv.fs_stat(path) then
+				item.filename = path
+				item.lnum = r.start.line
+				item.col = r.start.col + 1
+			end
+			table.insert(items, item)
+		end
+
+		if #items == 0 then
+			return vim.notify("merlin: nothing matches " .. query)
+		end
+		vim.fn.setqflist({}, " ", { title = "MerlinSearch " .. query, items = items })
+		vim.cmd("botright copen")
 	end)
 end
 
@@ -287,6 +325,10 @@ function M.setup()
 	if ok then
 		cmp.register_source("merlin", source.new())
 	end
+
+	vim.api.nvim_create_user_command("MerlinSearch", function(opts)
+		M.search(opts.args)
+	end, { nargs = "+", desc = "Search functions by type, e.g. :MerlinSearch string list -> _" })
 
 	local group = vim.api.nvim_create_augroup("OcamlMerlin", { clear = true })
 
