@@ -28,6 +28,8 @@ return {
 				css = { "prettierd" },
 				xhtml = { "prettierd" },
 				cpp = { "clang-format" },
+				ocaml = { "ocamlformat" },
+				ocamlinterface = { "ocamlformat" },
 				json = { "jq" },
 				yml = { "yamlfix" },
 				yaml = { "yamlfix" },
