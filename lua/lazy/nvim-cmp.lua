@@ -65,6 +65,7 @@ return {
 			}),
 			sources = {
 				{ name = "nvim_lsp" },
+				{ name = "merlin" },
 				{ name = "luasnip" },
 				{ name = "path" },
 			},

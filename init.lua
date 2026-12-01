@@ -15,6 +15,7 @@ require("lazy").setup(require("lazy-desc"), { checker = { enabled = false } })
 -- require("lazy").setup("lazy")
 require("global-options")
 require("global-keymaps")
+require("ocaml-merlin").setup()
 
 -- Highlight on yank
 local highlight_group = vim.api.nvim_create_augroup("YankHighlight", { clear = true })
