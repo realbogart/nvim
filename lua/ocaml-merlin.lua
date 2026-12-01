@@ -12,6 +12,8 @@
 --   <leader>lD      go to declaration (signature, .mli)
 --   diagnostics     type errors and warnings, refreshed as you edit
 --   completion      nvim-cmp source "merlin" (triggers after `.`)
+--   <leader>lp      on a value: pick a function that takes its type, inserts
+--                   ` |> Function` after the value
 --   :MerlinSearch   find functions by type, e.g. `:MerlinSearch string list -> _`
 
 local M = {}
@@ -312,6 +314,144 @@ function source:complete(params, callback)
 	end)
 end
 
+-- Pipe completion ------------------------------------------------------------
+
+-- <leader>lp on a value: look up its type, then pop up the functions that
+-- take that type (via search-by-type). Picking one appends ` |> Function`
+-- right after the value. This works when the value is the function's last
+-- argument, e.g. `sep |> String.concat ", "` won't, `lines |> List.length` will.
+
+-- What the pipe completion is for; set just before the popup opens and
+-- cleared when leaving insert mode. The source is only ever used through
+-- the one-off config in M.pipe, so it is never asked otherwise.
+local pipe_request = nil
+
+local pipe_source = {}
+
+function pipe_source.new()
+	return setmetatable({}, { __index = pipe_source })
+end
+
+function pipe_source:get_debug_name()
+	return "merlin_pipe"
+end
+
+function pipe_source:is_available()
+	return pipe_request ~= nil
+end
+
+-- Nothing before the cursor counts as typed text; otherwise cmp would filter
+-- the entries by the value's name (e.g. "lines") and hide them all.
+function pipe_source:get_keyword_pattern()
+	return [[\%(\)]]
+end
+
+function pipe_source:complete(params, callback)
+	local request = pipe_request
+	if not request then
+		return callback({ items = {} })
+	end
+
+	local query = request.type .. " -> _"
+	local args = { "-position", request.position, "-query", query, "-limit", "60", "-with-doc", "true" }
+	-- Insert exactly at the cursor, replacing nothing (the value stays).
+	local at = { line = params.context.cursor.line, character = params.context.cursor.character }
+	local cmp = require("cmp")
+
+	run(request.bufnr, "search-by-type", args, function(results)
+		local items = {}
+		local seen = {}
+		for _, r in ipairs(results) do
+			local key = r.name .. " : " .. r.type
+			-- Skip compiler internals (never what you want here) and repeats.
+			if not r.name:match("^Camlinternal") and not seen[key] then
+				seen[key] = true
+				local doc = "```ocaml\n" .. r.type .. "\n```"
+				if type(r.doc) == "string" and r.doc ~= "" then
+					doc = doc .. "\n\n" .. table.concat(doc_lines(r.doc), "\n")
+				end
+				table.insert(items, {
+					label = r.name,
+					kind = cmp.lsp.CompletionItemKind.Function,
+					detail = r.type,
+					documentation = { kind = "markdown", value = doc },
+					-- Keep Merlin's ranking (best match first).
+					sortText = string.format("%04d", #items),
+					textEdit = { newText = " |> " .. r.name, range = { start = at, ["end"] = at } },
+					-- What cmp previews in the buffer while moving through the
+					-- list; by default it would trim the leading space.
+					word = " |> " .. r.name,
+				})
+			end
+		end
+		if #items == 0 then
+			vim.notify("merlin: no functions take " .. request.type)
+		end
+		callback({ items = items })
+	end, function(message)
+		vim.notify("merlin: " .. message, vim.log.levels.WARN)
+		callback({ items = {} })
+	end)
+end
+
+function M.pipe()
+	local ok, cmp = pcall(require, "cmp")
+	if not ok then
+		return vim.notify("merlin: pipe completion needs nvim-cmp", vim.log.levels.WARN)
+	end
+
+	local bufnr = vim.api.nvim_get_current_buf()
+	local position = cursor_position()
+
+	run(bufnr, "type-enclosing", { "-position", position }, function(enclosings)
+		-- The innermost expression around the cursor, e.g. the identifier.
+		local value = enclosings[1]
+		if not value or type(value.type) ~= "string" then
+			return vim.notify("merlin: no value here")
+		end
+
+		pipe_request = {
+			bufnr = bufnr,
+			position = position,
+			type = (value.type:gsub("%s+", " ")),
+		}
+
+		-- Put the cursor right after the value, in insert mode, then open the
+		-- popup with only the pipe source.
+		local row, col = value["end"].line, value["end"].col
+		vim.api.nvim_create_autocmd("InsertEnter", {
+			buffer = bufnr,
+			once = true,
+			callback = function()
+				vim.schedule(function()
+					cmp.complete({
+						config = {
+							sources = { { name = "merlin_pipe" } },
+							-- Keep Merlin's ranking instead of e.g. shortest name first.
+							sorting = { comparators = { cmp.config.compare.order } },
+						},
+					})
+				end)
+			end,
+		})
+		vim.api.nvim_create_autocmd("InsertLeave", {
+			buffer = bufnr,
+			once = true,
+			callback = function()
+				pipe_request = nil
+			end,
+		})
+		local line = vim.api.nvim_buf_get_lines(bufnr, row - 1, row, false)[1] or ""
+		if col >= #line then
+			vim.api.nvim_win_set_cursor(0, { row, #line })
+			vim.cmd("startinsert!")
+		else
+			vim.api.nvim_win_set_cursor(0, { row, col })
+			vim.cmd("startinsert")
+		end
+	end)
+end
+
 -- Setup --------------------------------------------------------------------
 
 function M.setup()
@@ -324,6 +464,7 @@ function M.setup()
 	local ok, cmp = pcall(require, "cmp")
 	if ok then
 		cmp.register_source("merlin", source.new())
+		cmp.register_source("merlin_pipe", pipe_source.new())
 	end
 
 	vim.api.nvim_create_user_command("MerlinSearch", function(opts)
@@ -352,6 +493,7 @@ function M.setup()
 			map("<leader>lD", function()
 				M.locate("mli")
 			end, "Merlin go to declaration (.mli)")
+			map("<leader>lp", M.pipe, "Merlin: pipe value into a function that takes its type")
 
 			vim.api.nvim_create_autocmd({ "BufEnter", "BufWritePost", "InsertLeave", "TextChanged" }, {
 				group = group,
