@@ -277,6 +277,12 @@ end
 -- Setup --------------------------------------------------------------------
 
 function M.setup()
+	-- Neovim's built-in OCaml ftplugin maps <LocalLeader>t/c/C/s/S in OCaml
+	-- buffers. maplocalleader is Space here, so those would shadow global
+	-- <leader> mappings (e.g. <leader>t for Trouble). Its <LocalLeader>t type
+	-- lookup needs .annot files anyway; K above replaces it.
+	vim.g.no_ocaml_maps = 1
+
 	local ok, cmp = pcall(require, "cmp")
 	if ok then
 		cmp.register_source("merlin", source.new())
