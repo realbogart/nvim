@@ -21,6 +21,7 @@ local languages = {
 	"markdown",
 	"markdown_inline",
 	"nix",
+	"ocaml",
 	"powershell",
 	"python",
 	"query",
